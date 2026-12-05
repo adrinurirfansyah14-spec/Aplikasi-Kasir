@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-exe/
+release/
+uploads/
+config.json
+.env
+*.exe
+*.log
+*.pem
+*.key
