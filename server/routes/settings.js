@@ -21,6 +21,27 @@ const upload = multer({
   },
 });
 
+// GET /api/settings/public (Loopback-only store_name lookup for Electron main RAW printer)
+router.get('/public', async (req, res) => {
+  const remoteIp = req.ip || req.connection?.remoteAddress || '';
+  const isLoopback =
+    remoteIp === '127.0.0.1' ||
+    remoteIp === '::1' ||
+    remoteIp === '::ffff:127.0.0.1';
+  if (!isLoopback) {
+    return res.status(403).json({ message: 'Forbidden' });
+  }
+  try {
+    const settings = await queryOne('SELECT id, store_name FROM store_settings WHERE id = 1');
+    res.json({
+      id: 1,
+      store_name: settings?.store_name ? String(settings.store_name).trim() : '',
+    });
+  } catch (e) {
+    res.status(500).json({ message: e.message });
+  }
+});
+
 // GET /api/settings
 router.get('/', requireAuth, async (req, res) => {
   try {
@@ -31,25 +52,43 @@ router.get('/', requireAuth, async (req, res) => {
   }
 });
 
-// PUT /api/settings/store-name (Admin only)
-router.put('/store-name', requireAdmin, async (req, res) => {
-  const { store_name } = req.body;
-  if (!store_name) return res.status(400).json({ message: 'Nama toko wajib diisi' });
+async function handleUpdateStoreName(req, res) {
+  const cleanName = typeof req.body?.store_name === 'string' ? req.body.store_name.trim() : '';
+  if (!cleanName) return res.status(400).json({ message: 'Nama toko wajib diisi' });
+  if (cleanName.length > 100) return res.status(400).json({ message: 'Nama toko maksimal 100 karakter' });
   try {
-    await query('INSERT INTO store_settings (id, store_name) VALUES (1,?) ON DUPLICATE KEY UPDATE store_name=?', [store_name, store_name]);
-    const s = await queryOne('SELECT * FROM store_settings WHERE id=1');
+    await query(
+      'INSERT INTO store_settings (id, store_name) VALUES (1, ?) ON DUPLICATE KEY UPDATE store_name = VALUES(store_name)',
+      [cleanName]
+    );
+    const s = await queryOne('SELECT * FROM store_settings WHERE id = 1');
+    const io = req.app.get('io');
+    if (io && s) {
+      io.emit('settings-updated', s);
+    }
     res.json(s);
   } catch (e) {
     res.status(500).json({ message: e.message });
   }
-});
+}
+
+// PUT /api/settings & PUT /api/settings/store-name (Admin only)
+router.put('/', requireAdmin, handleUpdateStoreName);
+router.put('/store-name', requireAdmin, handleUpdateStoreName);
 
 // POST /api/settings/qris-image (Admin only)
 router.post('/qris-image', requireAdmin, upload.single('qris_image'), async (req, res) => {
   try {
     const imagePath = `/uploads/${req.file.filename}`;
-    await query('INSERT INTO store_settings (id, qris_image_path) VALUES (1,?) ON DUPLICATE KEY UPDATE qris_image_path=?', [imagePath, imagePath]);
-    const s = await queryOne('SELECT * FROM store_settings WHERE id=1');
+    await query(
+      'INSERT INTO store_settings (id, qris_image_path) VALUES (1, ?) ON DUPLICATE KEY UPDATE qris_image_path = VALUES(qris_image_path)',
+      [imagePath]
+    );
+    const s = await queryOne('SELECT * FROM store_settings WHERE id = 1');
+    const io = req.app.get('io');
+    if (io && s) {
+      io.emit('settings-updated', s);
+    }
     res.json(s);
   } catch (e) {
     res.status(500).json({ message: e.message });

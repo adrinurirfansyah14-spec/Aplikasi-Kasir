@@ -1,6 +1,32 @@
 const router = require('express').Router();
-const { query, queryOne } = require('../db');
-const { requireAuth, requireAdmin } = require('../middleware/auth');
+const { query, queryOne, getPool } = require('../db');
+const { requireAuth } = require('../middleware/auth');
+const { calculateItemPricing } = require('../pricing');
+
+function parseBreakdown(raw) {
+  if (!raw) return null;
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function hydrateTxItems(items) {
+  return (Array.isArray(items) ? items : []).map((i) => ({
+    ...i,
+    quantity: Number(i.quantity),
+    unit_price: Number(i.unit_price),
+    subtotal: Number(i.subtotal),
+    discount_amount: Number(i.discount_amount || 0),
+    pricing_breakdown: parseBreakdown(i.pricing_breakdown),
+  }));
+}
 
 // Generate invoice number
 function generateInvoice() {
@@ -9,23 +35,83 @@ function generateInvoice() {
   return `INV${now.getFullYear()}${pad(now.getMonth()+1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
-// POST /api/transactions  (Create new transaction)
+// POST /api/transactions  (Create new transaction - server recomputes 3-tier pricing)
 router.post('/', requireAuth, async (req, res) => {
   const { items, payment_method, cash_received } = req.body;
   const cashier_id = req.session.user.id;
 
-  if (!items || items.length === 0) return res.status(400).json({ message: 'Keranjang kosong' });
+  if (!items || !Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ message: 'Keranjang kosong' });
+  }
 
-  const pool = require('../db').getPool ? await require('../db').getPool() : null;
-  const conn = await (await require('../db').getPool()).getConnection();
+  const conn = await (await getPool()).getConnection();
 
   try {
     await conn.beginTransaction();
 
-    const total_amount = items.reduce((sum, i) => sum + (i.quantity * i.unit_price), 0);
+    // Load authoritative product prices, box settings & package tiers from DB
+    const computedItems = [];
+    for (const item of items) {
+      const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+      const productId = item.product_id ? parseInt(item.product_id, 10) : null;
+
+      if (productId) {
+        const [prodRows] = await conn.execute('SELECT * FROM products WHERE id = ?', [productId]);
+        const dbProduct = prodRows[0];
+
+        if (dbProduct) {
+          const [tierRows] = await conn.execute(
+            'SELECT id, tier_label, min_qty, bundle_price FROM product_price_tiers WHERE product_id = ? ORDER BY min_qty DESC',
+            [productId]
+          );
+          const pricing = calculateItemPricing(qty, {
+            ...dbProduct,
+            price_tiers: tierRows,
+          });
+          computedItems.push({
+            product_id: dbProduct.id,
+            product_name: dbProduct.name,
+            quantity: qty,
+            unit_price: Number(dbProduct.selling_price),
+            subtotal: pricing.finalSubtotal,
+            discount_amount: pricing.discountAmount,
+            pricing_note: pricing.pricingNote || null,
+            pricing_breakdown: pricing.breakdown,
+          });
+          continue;
+        }
+      }
+
+      // Fallback for non-DB custom/legacy items
+      const unitPrice = Math.max(0, Number(item.unit_price) || 0);
+      const subtotal = Math.round(qty * unitPrice * 100) / 100;
+      computedItems.push({
+        product_id: null,
+        product_name: String(item.product_name || 'Item'),
+        quantity: qty,
+        unit_price: unitPrice,
+        subtotal,
+        discount_amount: 0,
+        pricing_note: `${qty}x Satuan`,
+        pricing_breakdown: [
+          {
+            label: 'Satuan',
+            count: qty,
+            unitQty: 1,
+            price: unitPrice,
+            lineTotal: subtotal,
+            isBox: false,
+            isUnit: true,
+          },
+        ],
+      });
+    }
+
+    // Accounting rule: transactions.total_amount strictly equals SUM(transaction_items.subtotal)
+    const total_amount = Math.round(computedItems.reduce((sum, i) => sum + i.subtotal, 0) * 100) / 100;
     const pm = payment_method || 'tunai';
     const received = pm === 'qris' ? total_amount : parseFloat(cash_received || 0);
-    const change = pm === 'qris' ? 0 : received - total_amount;
+    const change = pm === 'qris' ? 0 : Math.round((received - total_amount) * 100) / 100;
 
     if (pm === 'tunai' && received < total_amount) {
       await conn.rollback();
@@ -40,12 +126,24 @@ router.post('/', requireAuth, async (req, res) => {
     );
     const txId = txResult.insertId;
 
-    for (const item of items) {
+    for (const item of computedItems) {
       await conn.execute(
-        'INSERT INTO transaction_items (transaction_id, product_id, product_name, quantity, unit_price, subtotal) VALUES (?,?,?,?,?,?)',
-        [txId, item.product_id || null, item.product_name, item.quantity, item.unit_price, item.quantity * item.unit_price]
+        `INSERT INTO transaction_items
+          (transaction_id, product_id, product_name, quantity, unit_price, subtotal, discount_amount, pricing_note, pricing_breakdown)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+        [
+          txId,
+          item.product_id,
+          item.product_name,
+          item.quantity,
+          item.unit_price,
+          item.subtotal,
+          item.discount_amount,
+          item.pricing_note,
+          JSON.stringify(item.pricing_breakdown),
+        ]
       );
-      // Deduct stock
+      // Deduct stock in base units (pcs)
       if (item.product_id) {
         await conn.execute('UPDATE products SET stock = stock - ? WHERE id = ?', [item.quantity, item.product_id]);
       }
@@ -54,7 +152,7 @@ router.post('/', requireAuth, async (req, res) => {
     await conn.commit();
 
     const tx = await queryOne('SELECT t.*, u.name as cashier_name FROM transactions t JOIN users u ON t.cashier_id=u.id WHERE t.id=?', [txId]);
-    const txItems = await query('SELECT * FROM transaction_items WHERE transaction_id=?', [txId]);
+    const txItems = hydrateTxItems(await query('SELECT * FROM transaction_items WHERE transaction_id=?', [txId]));
 
     res.status(201).json({ ...tx, items: txItems });
   } catch (e) {
@@ -95,7 +193,7 @@ router.get('/:id', requireAuth, async (req, res) => {
       [req.params.id]
     );
     if (!tx) return res.status(404).json({ message: 'Transaksi tidak ditemukan' });
-    const items = await query('SELECT * FROM transaction_items WHERE transaction_id=?', [req.params.id]);
+    const items = hydrateTxItems(await query('SELECT * FROM transaction_items WHERE transaction_id=?', [req.params.id]));
     res.json({ ...tx, items });
   } catch (e) {
     res.status(500).json({ message: e.message });
@@ -108,16 +206,17 @@ router.post('/:id/void', requireAuth, async (req, res) => {
   if (!void_reason) return res.status(400).json({ message: 'Alasan pembatalan wajib diisi' });
   if (!admin_id) return res.status(400).json({ message: 'Verifikasi Admin diperlukan' });
 
-  const conn = await (await require('../db').getPool()).getConnection();
+  const conn = await (await getPool()).getConnection();
   try {
     await conn.beginTransaction();
 
-    const tx = await queryOne('SELECT * FROM transactions WHERE id=?', [req.params.id]);
+    const [txRows] = await conn.execute('SELECT * FROM transactions WHERE id=?', [req.params.id]);
+    const tx = txRows[0];
     if (!tx) { await conn.rollback(); return res.status(404).json({ message: 'Transaksi tidak ditemukan' }); }
     if (tx.status === 'voided') { await conn.rollback(); return res.status(400).json({ message: 'Transaksi sudah dibatalkan' }); }
 
-    // Restore stock
-    const items = await query('SELECT * FROM transaction_items WHERE transaction_id=?', [req.params.id]);
+    // Restore stock in base units (pcs)
+    const [items] = await conn.execute('SELECT * FROM transaction_items WHERE transaction_id=?', [req.params.id]);
     for (const item of items) {
       if (item.product_id) {
         await conn.execute('UPDATE products SET stock = stock + ? WHERE id = ?', [item.quantity, item.product_id]);

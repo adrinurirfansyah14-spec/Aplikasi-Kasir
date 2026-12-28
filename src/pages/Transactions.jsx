@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { transactionsAPI, authAPI } from '../api';
-import { formatRupiah, formatDateTime, generateReceiptHtml } from '../utils';
+import { formatRupiah, formatDateTime, generateReceiptHtml, getSavedPrinterName } from '../utils';
 import { useAuth } from '../contexts/AuthContext';
-import { settingsAPI } from '../api';
+import { useSettings } from '../contexts/SettingsContext';
 import toast from 'react-hot-toast';
 import {
   Search, Calendar, Eye, Printer, XCircle, CheckCircle,
@@ -24,9 +24,9 @@ function TransactionDetailModal({ txId, settings, onClose }) {
     transactionsAPI.get(txId).then(d => { setTx(d); setLoading(false); }).catch(() => setLoading(false));
   }, [txId]);
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     if (!tx) return;
-    const html = generateReceiptHtml({
+    const receiptData = {
       storeName: settings?.store_name,
       invoice: tx.invoice_number,
       cashierName: tx.cashier_name,
@@ -36,12 +36,48 @@ function TransactionDetailModal({ txId, settings, onClose }) {
       cashReceived: tx.cash_received,
       changeAmount: tx.change_amount,
       createdAt: tx.created_at,
-    });
-    if (window.electronAPI) {
+    };
+    if (window.electronAPI?.printReceiptRaw) {
+      try {
+        const res = await window.electronAPI.printReceiptRaw({
+          receipt: receiptData,
+        });
+        if (res?.success) {
+          toast.success(`Struk dikirim ke ${res.printerName || 'printer'}`);
+        } else {
+          toast.error(`Gagal mencetak struk: ${res?.failureReason || 'Alasan tidak diketahui'}`);
+        }
+      } catch (err) {
+        toast.error(`Gagal mencetak struk: ${err?.message || 'Kesalahan komunikasi printer'}`);
+      }
+      return;
+    }
+
+    const html = generateReceiptHtml(receiptData);
+    if (window.electronAPI?.printReceiptSilent) {
+      try {
+        const res = await window.electronAPI.printReceiptSilent({
+          html,
+          deviceName: getSavedPrinterName() || undefined,
+        });
+        if (res?.success) {
+          toast.success(`Struk dikirim ke ${res.printerName || 'printer'}`);
+        } else {
+          toast.error(`Gagal mencetak struk: ${res?.failureReason || 'Alasan tidak diketahui'}`);
+        }
+      } catch (err) {
+        toast.error(`Gagal mencetak struk: ${err?.message || 'Kesalahan komunikasi printer'}`);
+      }
+    } else if (window.electronAPI?.printReceipt) {
       window.electronAPI.printReceipt(html);
       toast.success('Struk dikirim ke printer');
     } else {
-      const w = window.open('', '_blank'); w.document.write(html); w.document.close(); w.print();
+      const w = window.open('', '_blank');
+      if (w) {
+        w.document.write(html);
+        w.document.close();
+        w.print();
+      }
     }
   };
 
@@ -121,7 +157,14 @@ function TransactionDetailModal({ txId, settings, onClose }) {
             <tbody>
               {(tx?.items || []).map((item, i) => (
                 <tr key={i} className="border-t border-gray-100">
-                  <td className="px-3 py-2">{item.product_name}</td>
+                  <td className="px-3 py-2">
+                    <div>{item.product_name}</div>
+                    {item.pricing_note && Number(item.discount_amount || 0) > 0 && (
+                      <div className="text-[11px] text-emerald-700 font-medium">
+                        {item.pricing_note} (Hemat {formatRupiah(item.discount_amount)})
+                      </div>
+                    )}
+                  </td>
                   <td className="px-3 py-2 text-right">{item.quantity}</td>
                   <td className="px-3 py-2 text-right">{formatRupiah(item.unit_price)}</td>
                   <td className="px-3 py-2 text-right font-semibold">{formatRupiah(item.subtotal)}</td>
@@ -197,9 +240,9 @@ export default function Transactions() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [selectedId, setSelectedId] = useState(null);
-  const [settings, setSettings] = useState(null);
+  const { settings, refreshSettings } = useSettings();
 
-  useEffect(() => { settingsAPI.get().then(setSettings).catch(() => {}); }, []);
+  useEffect(() => { refreshSettings(); }, [refreshSettings]);
 
   const load = async () => {
     setLoading(true);

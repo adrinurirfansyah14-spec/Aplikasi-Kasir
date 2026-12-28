@@ -1,200 +1,96 @@
-# Aplikasi Kasir POS 🏪
+# Aplikasi Kasir POS (Desktop Windows)
 
-Sistem Point of Sale (POS) & Manajemen Toko desktop Windows berbasis Electron + React + Node.js (Express) + MySQL.
-
----
-
-## 🚀 Fitur Utama
-- **Dashboard Kasir** — Scan QR/barcode, tambah manual, hold cart, pembayaran Tunai & QRIS
-- **Smart Duplicate Scan** — Scan produk ke-3x otomatis buka modal jumlah
-- **Print Struk Langsung** — Silent print ke thermal printer 58/80mm tanpa dialog browser
-- **Manajemen Produk** — CRUD produk, scan QR masuk, generator stiker QR
-- **Riwayat Transaksi** — Filter, detail, cetak ulang, void dengan PIN Admin
-- **Laporan Keuangan** — Harian/mingguan/bulanan, Export Excel & PDF, kartu ringkasan
-- **Input Pengeluaran** — Catat pengeluaran harian
-- **Backup Database** — 1-klik export `.sql`
-- **Role-based Access** — Admin & Kasir dengan batasan akses
-- **Tutup Kasir** — Ringkasan pendapatan otomatis per shift
+Aplikasi Point of Sale (POS) & Manajemen Toko desktop Windows siap pakai yang dibangun dengan **Electron + React + Node.js (Express) + MySQL**.
 
 ---
 
-## ⚙️ Prasyarat
-1. **Node.js** v18+ — https://nodejs.org
-2. **MySQL/MariaDB** — Disarankan via [Laragon](https://laragon.org) untuk Windows
-3. **npm** (sudah termasuk dengan Node.js)
+## ⬇️ Download Langsung (Siap Pakai untuk Windows)
+
+> **Pengguna biasa cukup download file `.exe` di bawah ini — tidak perlu download ZIP source code.**
+
+[![Download Aplikasi Kasir](https://img.shields.io/badge/Download-Windows%20.exe%20(Latest)-2563eb?style=for-the-badge&logo=windows)](https://github.com/adrinurirfansyah14-spec/Aplikasi-Kasir/releases/latest)
+
+| Pilihan File | Nama File Release | Ukuran | Keterangan |
+| :--- | :--- | :---: | :--- |
+| **Installer `.exe` (Direkomendasikan)** | `Aplikasi Kasir Setup 1.0.0.exe` | ~91,7 MB | Instalasi lengkap dengan shortcut Desktop & Start Menu |
+| **Portable `.exe`** | `Aplikasi Kasir 1.0.0.exe` | ~91,5 MB | Langsung jalankan tanpa perlu instalasi |
+
+👉 **[Buka Halaman GitHub Releases Terbaru](https://github.com/adrinurirfansyah14-spec/Aplikasi-Kasir/releases/latest)** lalu unduh file `.exe` yang diinginkan pada bagian **Assets**.
+
+*(Saat mengunduh, jika Windows SmartScreen menampilkan peringatan karena aplikasi belum bertanda tangan digital, klik **More info → Run anyway**.)*
 
 ---
 
-## 📋 Setup Awal
+## ✨ Fitur Utama
 
-### 1. Konfigurasi Database
+- **Checkout Cepat 100% Keyboard** — Navigasi penuh tanpa mouse: `↑↓←→` untuk navigasi produk & pilih metode bayar, `Enter` untuk konfirmasi/bayar/cetak/pelanggan berikutnya, `Esc` untuk batal/tahan keranjang, serta tombol `D` pada modal jumlah untuk beralih ke **Mode Dus**.
+- **Sistem Harga 3 Tingkat (1 QR Code)** — Mendukung **Harga Satuan**, **Harga Paket / Kelipatan** (dinamis, otomatis terhitung dengan pembagian greedy terbesar ke terkecil), dan **Harga Per Dus** opsional. Stok tetap terlacak akurat dalam satuan dasar (`pcs`).
+- **Pembayaran Tunai & QRIS Toko** — Mendukung uang pas/nominal cepat & hitung kembalian otomatis, serta upload/ganti gambar QRIS milik toko sendiri melalui halaman Pengaturan.
+- **Companion HP Scanner Wireless** — Jadikan smartphone sebagai QR/Barcode scanner nirkabel via Wi-Fi / Hotspot lokal tanpa perlu membeli alat scanner fisik.
+- **Cetak Struk Langsung Thermal 58mm (RAW ESC/POS)** — Mengirim byte ESC/POS mentah langsung ke Windows Spooler (`winspool.drv`) tanpa dialog PDF/browser, lengkap dengan nama toko dinamis dari database, rincian paket/dus, total hemat, dan auto-feed 4 baris untuk sobekan.
+- **Hold Cart (Tahan Keranjang)** — Layani beberapa pembeli sekaligus tanpa membatalkan daftar belanja sementara.
+- **Riwayat & Void Transaksi (PIN Admin)** — Filter transaksi, cetak ulang struk kapan saja, dan pembatalan (void) yang dilindungi verifikasi PIN Admin (stok dikembalikan otomatis).
+- **Laporan Keuangan & Export** — Rekap Harian, Mingguan, dan Bulanan lengkap dengan pencatatan pengeluaran harian, Tutup Kasir per shift, serta export **Excel (`.xlsx`)** dan **PDF**.
+- **Backup Database `.sql` 1-Klik** — Unduh salinan cadangan penuh database toko langsung dari aplikasi.
+- **Manajemen Pengguna (Admin & Kasir)** — Pembatasan akses menu berdasarkan peran.
 
-Pastikan MySQL/MariaDB sudah berjalan (Laragon: klik tombol Start All).
+---
 
-Salin `config.example.json` menjadi `config.json` dan sesuaikan:
+## 🚀 Cara Instal & Menjalankan (Singkat)
 
-```json
-{
-  "DB_HOST": "127.0.0.1",
-  "DB_PORT": 3306,
-  "DB_USER": "root",
-  "DB_PASSWORD": "",
-  "DB_NAME": "pos_kasir",
-  "PORT": 5000,
-  "SESSION_SECRET": "ubah-dengan-string-rahasia-unik"
-}
-```
+### 1. Siapkan MySQL / MariaDB
+Pastikan layanan **MySQL/MariaDB** sudah aktif di komputer (disarankan menggunakan **[Laragon](https://laragon.org)** — cukup klik tombol **Start All**).
 
-> Database `pos_kasir` akan **dibuat otomatis** saat aplikasi pertama kali dijalankan.
+### 2. Download & Jalankan `.exe`
+1. Unduh **`Aplikasi Kasir Setup 1.0.0.exe`** (direkomendasikan) atau **`Aplikasi Kasir 1.0.0.exe`** dari [GitHub Releases](https://github.com/adrinurirfansyah14-spec/Aplikasi-Kasir/releases/latest).
+2. Jalankan file tersebut. Saat pertama kali dibuka, **database `pos_kasir` beserta seluruh tabelnya (termasuk 7 tabel utama dan tabel harga paket) dibuat secara otomatis** tanpa perlu impor SQL manual.
+3. Jika kredensial MySQL Anda berbeda dari default Laragon (`root` tanpa password), salin `config.example.json` menjadi **`config.json`** di samping file `.exe` lalu sesuaikan nilainya:
+   ```json
+   {
+     "DB_HOST": "127.0.0.1",
+     "DB_PORT": 3306,
+     "DB_USER": "root",
+     "DB_PASSWORD": "",
+     "DB_NAME": "pos_kasir",
+     "PORT": 5000,
+     "SESSION_SECRET": "ganti-dengan-string-rahasia-unik",
+     "PRINTER_NAME": ""
+   }
+   ```
 
-### 2. Install Dependensi
+### 3. Login Pertama Kali
+Saat database masih kosong, aplikasi akan membuat akun awal **Admin** dan **Kasir** bawaan. **Segera ubah password dan PIN default** di menu **Pengguna** setelah login pertama demi keamanan toko Anda.
+
+### 4. Printer Thermal 58mm & HP Scanner
+- **Printer Thermal 58mm (Bluetooth / USB):** Pastikan printer sudah terpasang/paired di Windows. Buka menu **Pengaturan → Pilih Printer Struk**, pilih printer Anda (disimpan otomatis ke `config.json`; otomatis mendeteksi nama `RONGTA`, `RPP02`, atau `POS-58`), lalu klik **Tes Cetak Struk**. Printer virtual seperti *Microsoft Print to PDF*, *XPS*, *OneNote*, dan *Fax* otomatis dikecualikan.
+- **HP Scanner Wireless:** Pastikan HP dan laptop terhubung ke Wi-Fi/Hotspot yang sama, klik tombol **HP Scanner** di bilah atas aplikasi, lalu scan QR pairing atau buka tautan yang ditampilkan dari browser HP.
+
+---
+
+## 🛠️ Cara Build dari Source (Khusus Developer)
+
+Prasyarat: **Node.js v18+**, **npm**, dan **MySQL/MariaDB** (mis. Laragon).
 
 ```bash
+# 1. Clone repository
+git clone https://github.com/adrinurirfansyah14-spec/Aplikasi-Kasir.git
+cd Aplikasi-Kasir
+
+# 2. Salin konfigurasi lokal
+copy config.example.json config.json
+
+# 3. Install dependensi
 npm install
-```
 
-### 3. Jalankan Mode Development
-
-```bash
+# 4. Jalankan mode development
 npm run dev
-```
 
-Ini akan menjalankan:
-- Vite dev server (React frontend) di `http://localhost:5173`
-- Express backend di `http://localhost:5000`
-- Electron window
-
----
-
-## 🔑 Akun Default
-
-| Peran | Username | Password | PIN |
-|-------|----------|----------|-----|
-| **Admin** | `admin` | `admin123` | `123456` |
-| **Kasir** | `kasir` | `kasir123` | `654321` |
-
-> ⚠️ **Segera ganti password dan PIN setelah instalasi pertama!**
-
----
-
-## 📦 Build .exe untuk Windows
-
-```bash
+# 5. Build installer & portable .exe Windows (output di dist-exe/)
 npm run build:exe
 ```
-
-Output akan berada di folder `dist-exe/`:
-- `Aplikasi Kasir Setup 1.0.0.exe` — Installer NSIS
-- `Aplikasi Kasir 1.0.0.exe` — Portable executable
-
-### File yang perlu disiapkan di samping .exe:
-```
-dist-exe/
-├── Aplikasi Kasir Setup 1.0.0.exe
-└── config.json          ← WAJIB: konfigurasi database
-```
-
----
-
-## 📁 Struktur Proyek
-
-```
-aplikasi-kasir/
-├── electron/
-│   ├── main.js          ← Electron main process
-│   └── preload.js       ← Context bridge API
-├── server/
-│   ├── index.js         ← Express server entry
-│   ├── db.js            ← MySQL connection pool
-│   ├── schema.sql       ← Database schema + seed
-│   ├── middleware/
-│   │   └── auth.js      ← Session auth middleware
-│   └── routes/
-│       ├── auth.js
-│       ├── products.js
-│       ├── transactions.js
-│       ├── expenses.js
-│       ├── reports.js
-│       ├── settings.js
-│       ├── users.js
-│       └── backup.js
-├── src/
-│   ├── App.jsx
-│   ├── main.jsx
-│   ├── api.js           ← API client
-│   ├── utils.js         ← Helpers (formatRupiah, generateReceiptHtml, dll)
-│   ├── contexts/
-│   │   └── AuthContext.jsx
-│   ├── components/
-│   │   ├── Layout.jsx
-│   │   └── QrisSettings.jsx
-│   └── pages/
-│       ├── Login.jsx
-│       ├── DbStatus.jsx
-│       ├── Dashboard.jsx    ← Kasir utama
-│       ├── Products.jsx     ← Manajemen produk
-│       ├── Transactions.jsx ← Riwayat & void
-│       ├── Reports.jsx      ← Laporan & export
-│       ├── Settings.jsx     ← Pengaturan toko
-│       └── Users.jsx        ← Manajemen pengguna
-├── config.example.json
-├── package.json
-├── vite.config.js
-├── tailwind.config.js
-└── README.md
-```
-
----
-
-## 🖨️ Setup Printer Thermal
-
-1. Pastikan printer thermal (58mm/80mm) terinstall di Windows sebagai printer default
-2. Atau pilih printer di menu Pengaturan → Printer
-3. Struk dicetak **tanpa dialog** (silent print) via Electron
-
----
-
-## 💡 Tips Penggunaan
-
-### Scanner QR/Barcode USB
-- Colok scanner USB → langsung berfungsi
-- Fokus otomatis ke input scanner di Dashboard Kasir
-- Scanner mengirim karakter + Enter → otomatis diproses
-
-### QRIS
-1. Admin masuk ke **Pengaturan** → upload gambar QRIS toko
-2. Kasir pilih metode **QRIS** saat checkout → gambar QRIS muncul otomatis
-
-### Hold Cart (Tahan Keranjang)
-- Klik **Tahan Keranjang** untuk menyimpan belanjaan sementara
-- Layani pelanggan berikutnya, lanjutkan cart yang ditahan kapan saja
-
-### Void Transaksi
-- Buka detail transaksi → klik **Void**
-- Masukkan PIN Admin untuk verifikasi
-- Isi alasan pembatalan → stok produk akan dikembalikan otomatis
-
-### Export Laporan
-- Halaman **Laporan** → pilih periode → klik **Export Excel** atau **Export PDF**
-- Format: ringkasan per periode (bukan per item)
-
----
-
-## 🔧 Troubleshooting
-
-**Layar "Koneksi Database Gagal":**
-- Pastikan Laragon/MySQL sudah berjalan
-- Cek `config.json` sudah benar
-- Klik tombol **Coba Hubungkan Ulang**
-
-**Print tidak berfungsi:**
-- Pastikan printer thermal sudah terinstall di Windows
-- Jalankan aplikasi sebagai Administrator jika perlu
-
-**Port 5000 sudah dipakai:**
-- Ubah `PORT` di `config.json` ke angka lain (misal: 5001)
 
 ---
 
 ## 📄 Lisensi
+
 MIT License — Bebas digunakan dan dimodifikasi.

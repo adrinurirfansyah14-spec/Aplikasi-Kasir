@@ -3,15 +3,26 @@ const path = require('path');
 const fs = require('fs');
 const { fork } = require('child_process');
 
+const { formatReceiptEscPos, formatTestReceiptEscPos } = require('./escpos');
+const { sendRawToPrinter } = require('./rawPrint');
+
 const isDev = !app.isPackaged;
 let mainWindow = null;
 let serverProcess = null;
-let receiptWindow = null;
+const activePrintWindows = new Set();
 let serverPort = 5000;
+
+function getConfigPath() {
+  if (isDev) {
+    return path.join(__dirname, '../config.json');
+  }
+  return path.join(path.dirname(app.getPath('exe')), 'config.json');
+}
 
 // Load config
 function loadConfig() {
   const configPaths = [
+    getConfigPath(),
     path.join(path.dirname(app.getPath('exe')), 'config.json'),
     path.join(app.getAppPath(), '../config.json'),
     path.join(process.cwd(), 'config.json'),
@@ -22,6 +33,20 @@ function loadConfig() {
     }
   }
   return {};
+}
+
+// Save updates to external config.json
+function saveConfig(updates = {}) {
+  const targetPath = getConfigPath();
+  let current = {};
+  if (fs.existsSync(targetPath)) {
+    try { current = JSON.parse(fs.readFileSync(targetPath, 'utf8')); } catch (e) {}
+  } else {
+    current = loadConfig();
+  }
+  const merged = { ...current, ...updates };
+  fs.writeFileSync(targetPath, JSON.stringify(merged, null, 2), 'utf8');
+  return merged;
 }
 
 // Start Express backend
@@ -122,91 +147,274 @@ function isVirtualPrinter(name = '') {
   return VIRTUAL_PRINTER_PATTERNS.some((pattern) => lower.includes(pattern));
 }
 
-async function selectPhysicalPrinter(preferredDeviceName) {
-  if (!mainWindow || mainWindow.isDestroyed()) return null;
+async function getPhysicalPrinters() {
+  if (!mainWindow || mainWindow.isDestroyed()) return [];
   const printers = await mainWindow.webContents.getPrintersAsync();
-  const physicalPrinters = printers.filter(
+  return printers.filter(
     (p) => !isVirtualPrinter(p.name) && !isVirtualPrinter(p.displayName)
   );
-  if (physicalPrinters.length === 0) return null;
-
-  if (preferredDeviceName) {
-    const requested = physicalPrinters.find((p) => p.name === preferredDeviceName);
-    if (requested) return requested.name;
-  }
-
-  const thermal = physicalPrinters.find((p) =>
-    /(thermal|pos|receipt|58|80|xprinter|epson|tm-|bixolon|star|rongta|zywell|gprinter|zj-)/i.test(
-      `${p.name} ${p.displayName || ''}`
-    )
-  );
-  if (thermal) return thermal.name;
-
-  const defaultPhysical = physicalPrinters.find((p) => p.isDefault);
-  return (defaultPhysical || physicalPrinters[0]).name;
 }
 
-// Hidden receipt window for silent printing
-function createReceiptWindow({ html, deviceName }) {
-  return new Promise((resolve) => {
-    if (receiptWindow) {
-      receiptWindow.destroy();
-      receiptWindow = null;
-    }
+async function selectPhysicalPrinter(preferredDeviceName) {
+  const physicalPrinters = await getPhysicalPrinters();
+  if (physicalPrinters.length === 0) return null;
 
-    receiptWindow = new BrowserWindow({
-      width: 320,
+  const savedName = loadConfig().PRINTER_NAME || '';
+  const requestedName = preferredDeviceName || savedName;
+
+  if (requestedName) {
+    const requested = physicalPrinters.find(
+      (p) => p.name === requestedName || p.displayName === requestedName
+    );
+    if (requested) return requested;
+  }
+
+  const autoThermal = physicalPrinters.find((p) =>
+    /(rongta|rpp02|pos-58)/i.test(`${p.name} ${p.displayName || ''}`)
+  );
+  if (autoThermal) return autoThermal;
+
+  return physicalPrinters[0];
+}
+
+// Always fetch latest store_name fresh from store_settings (id = 1) via local API
+function fetchLatestStoreName() {
+  return new Promise((resolve) => {
+    try {
+      const http = require('http');
+      const req = http.get(`http://127.0.0.1:${serverPort}/api/settings/public`, (res) => {
+        let data = '';
+        res.on('data', (chunk) => { data += chunk; });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(data);
+            resolve(parsed?.store_name ? String(parsed.store_name).trim() : '');
+          } catch {
+            resolve('');
+          }
+        });
+      });
+      req.on('error', () => resolve(''));
+      req.setTimeout(2000, () => {
+        req.destroy();
+        resolve('');
+      });
+    } catch {
+      resolve('');
+    }
+  });
+}
+
+async function printReceiptRaw(payload = {}) {
+  const targetPrinter = await selectPhysicalPrinter(payload?.deviceName);
+
+  if (!targetPrinter) {
+    return {
+      success: false,
+      failureReason: 'Tidak ada printer fisik/thermal yang terdeteksi',
+      printerName: null,
+    };
+  }
+
+  try {
+    // Always fetch latest store_name from DB right before formatting bytes
+    const freshDbStoreName = await fetchLatestStoreName();
+    const resolvedStoreName =
+      freshDbStoreName ||
+      (payload?.storeName && String(payload.storeName).trim()) ||
+      (payload?.receipt?.storeName && String(payload.receipt.storeName).trim()) ||
+      'TOKO';
+
+    const escposBuffer = payload?.isTest
+      ? formatTestReceiptEscPos(resolvedStoreName)
+      : formatReceiptEscPos({
+          ...(payload?.receipt || {}),
+          storeName: resolvedStoreName,
+        });
+
+    console.log(
+      `[RAW Print] Target="${targetPrinter.name}", storeName="${resolvedStoreName}", bytes=${escposBuffer.length}, isTest=${Boolean(payload?.isTest)}`
+    );
+
+    const res = await sendRawToPrinter(targetPrinter.name, escposBuffer);
+    if (!res.success) {
+      console.error('[RAW Print] Gagal:', res.failureReason);
+    } else {
+      console.log(`[RAW Print] Berhasil dikirim ke "${targetPrinter.name}"`);
+    }
+    return res;
+  } catch (err) {
+    console.error('[RAW Print] Exception:', err);
+    return {
+      success: false,
+      failureReason: err?.message || 'Kesalahan saat memformat/mengirim data ESC/POS',
+      printerName: targetPrinter.name,
+    };
+  }
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Hidden receipt window for silent thermal printing
+function createReceiptWindow({ html, targetPrinter }) {
+  return new Promise((resolve) => {
+    const printerName = targetPrinter.name;
+    const win = new BrowserWindow({
+      width: 260,
       height: 600,
       show: false,
       webPreferences: {
+        backgroundThrottling: false,
         nodeIntegration: false,
         contextIsolation: true,
       },
     });
+    activePrintWindows.add(win);
 
     let settled = false;
-    const finish = (result) => {
+    const destroyWindowSafely = () => {
+      if (win && !win.isDestroyed()) {
+        win.destroy();
+      }
+      activePrintWindows.delete(win);
+    };
+
+    const finish = async (result, waitBeforeDestroyMs = 0) => {
       if (settled) return;
       settled = true;
-      if (receiptWindow) {
-        receiptWindow.destroy();
-        receiptWindow = null;
+      if (waitBeforeDestroyMs > 0) {
+        await delay(waitBeforeDestroyMs);
       }
+      destroyWindowSafely();
       resolve(result);
     };
 
-    receiptWindow.webContents.once('did-fail-load', (_e, _code, desc) => {
-      finish({ printed: false, reason: 'load_failed', errorType: desc });
-    });
-
-    receiptWindow.webContents.once('did-finish-load', () => {
-      const printOpts = {
-        silent: true,
-        printBackground: true,
-        margins: { marginType: 'none' },
-        pageSize: { width: 80000, height: 297000 }, // 80mm width
-        deviceName,
-      };
-
-      receiptWindow.webContents.print(printOpts, (success, errorType) => {
-        if (!success) console.error('Print failed:', errorType);
-        finish({ printed: Boolean(success), deviceName, errorType });
+    const runPrint = (printOpts) =>
+      new Promise((resPrint) => {
+        if (!win || win.isDestroyed()) {
+          resPrint({ success: false, failureReason: 'Jendela cetak sudah tertutup' });
+          return;
+        }
+        try {
+          win.webContents.print(printOpts, (success, failureReason) => {
+            resPrint({
+              success: Boolean(success),
+              failureReason: success ? '' : (failureReason || 'Printer gagal mencetak tanpa keterangan'),
+            });
+          });
+        } catch (err) {
+          resPrint({
+            success: false,
+            failureReason: err?.message || 'Gagal memanggil fungsi print',
+          });
+        }
       });
+
+    win.webContents.once('did-fail-load', (_e, _code, desc) => {
+      finish(
+        {
+          success: false,
+          failureReason: desc || 'Gagal memuat dokumen struk',
+          printerName,
+        },
+        0
+      );
     });
 
-    receiptWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    win.webContents.once('did-finish-load', async () => {
+      try {
+        await win.webContents.executeJavaScript(
+          'document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : true'
+        );
+        await delay(400);
+
+        const rawHeight = await win.webContents.executeJavaScript(
+          'document.documentElement.scrollHeight'
+        );
+        const scrollHeight = Number(rawHeight) || 0;
+        const heightMicrons = Math.max(50000, Math.ceil(scrollHeight * 264.58) + 12000);
+
+        console.log(
+          `[Print] Target="${printerName}", scrollHeight=${scrollHeight}px, heightMicrons=${heightMicrons}`
+        );
+
+        const basePrintOpts = {
+          silent: true,
+          printBackground: true,
+          color: false,
+          deviceName: printerName,
+          margins: { marginType: 'none' },
+        };
+
+        const primaryPrintOpts = {
+          ...basePrintOpts,
+          pageSize: { width: 58000, height: heightMicrons },
+        };
+
+        let result = await runPrint(primaryPrintOpts);
+
+        if (!result.success) {
+          console.warn(
+            `[Print] Print dengan pageSize gagal (${result.failureReason}). Mencoba ulang tanpa pageSize...`
+          );
+          result = await runPrint(basePrintOpts);
+        }
+
+        if (!result.success) {
+          console.error('[Print] Print gagal:', result.failureReason);
+        } else {
+          console.log(`[Print] Print berhasil dikirim ke "${printerName}"`);
+        }
+
+        await finish(
+          {
+            success: result.success,
+            failureReason: result.failureReason,
+            printerName,
+          },
+          1000
+        );
+      } catch (err) {
+        console.error('[Print] Exception saat mencetak:', err);
+        await finish(
+          {
+            success: false,
+            failureReason: err?.message || 'Kesalahan saat memproses cetak struk',
+            printerName,
+          },
+          1000
+        );
+      }
+    });
+
+    win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
   });
 }
 
 async function printReceiptSafe(payload) {
   const receiptHtml = typeof payload === 'string' ? payload : payload?.html;
   const requestedDevice = typeof payload === 'object' ? payload?.deviceName : undefined;
-  const deviceName = await selectPhysicalPrinter(requestedDevice);
 
-  if (!deviceName) {
-    return { printed: false, reason: 'no_physical_printer' };
+  if (!receiptHtml) {
+    return {
+      success: false,
+      failureReason: 'Konten struk kosong',
+      printerName: null,
+    };
   }
-  return await createReceiptWindow({ html: receiptHtml, deviceName });
+
+  const targetPrinter = await selectPhysicalPrinter(requestedDevice);
+
+  if (!targetPrinter) {
+    return {
+      success: false,
+      failureReason: 'Tidak ada printer fisik/thermal yang terdeteksi',
+      printerName: null,
+    };
+  }
+  return await createReceiptWindow({ html: receiptHtml, targetPrinter });
 }
 
 // IPC Handlers
@@ -215,12 +423,42 @@ ipcMain.on('print-receipt', async (event, payload) => {
 });
 
 ipcMain.handle('print-receipt-silent', async (event, payload) => {
+  if (payload && (payload.receipt || payload.isTest)) {
+    return await printReceiptRaw(payload);
+  }
   return await printReceiptSafe(payload);
+});
+
+ipcMain.handle('print-receipt-raw', async (event, payload) => {
+  return await printReceiptRaw(payload);
+});
+
+ipcMain.handle('print-test-receipt-raw', async (event, payload) => {
+  return await printReceiptRaw({
+    isTest: true,
+    storeName: payload?.storeName,
+    deviceName: payload?.deviceName,
+  });
 });
 
 ipcMain.handle('get-printers', async () => {
   if (!mainWindow) return [];
   return await mainWindow.webContents.getPrintersAsync();
+});
+
+ipcMain.handle('get-physical-printers', async () => {
+  return await getPhysicalPrinters();
+});
+
+ipcMain.handle('get-printer-config', () => {
+  const cfg = loadConfig();
+  return { printerName: cfg.PRINTER_NAME || '' };
+});
+
+ipcMain.handle('set-printer-config', (event, printerName) => {
+  const cleanName = typeof printerName === 'string' ? printerName.trim() : '';
+  saveConfig({ PRINTER_NAME: cleanName });
+  return { success: true, printerName: cleanName };
 });
 
 ipcMain.handle('get-server-port', () => serverPort);

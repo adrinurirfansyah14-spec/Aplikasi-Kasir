@@ -1,8 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { productsAPI, transactionsAPI, settingsAPI, getBaseUrl } from '../api';
+import { productsAPI, transactionsAPI, getBaseUrl } from '../api';
 import { useAuth } from '../contexts/AuthContext';
 import { useScanner } from '../contexts/ScannerContext';
-import { formatRupiah, formatDateInput, generateReceiptHtml } from '../utils';
+import { useSettings } from '../contexts/SettingsContext';
+import {
+  formatRupiah,
+  formatDateInput,
+  generateReceiptHtml,
+  getSavedPrinterName,
+  calculateItemPricing,
+  hasBoxPricing,
+} from '../utils';
 import toast from 'react-hot-toast';
 import {
   Scan, Search, Trash2, Plus, Minus, ShoppingCart, Pause, Play,
@@ -13,8 +21,19 @@ import {
 // --- Sub-components ---
 
 function QuantityModal({ product, onConfirm, onClose }) {
-  const initial = Math.max(1, parseInt(product?.initialQty, 10) || 1);
-  const [qty, setQty] = useState(String(initial));
+  const boxAvailable = hasBoxPricing(product);
+  const pcsPerBox = boxAvailable ? Math.floor(Number(product.pcs_per_box)) : 0;
+  const boxPrice = boxAvailable ? Number(product.box_price) : 0;
+  const tiers = Array.isArray(product?.price_tiers) ? product.price_tiers : [];
+
+  const initialPcs = Math.max(1, parseInt(product?.initialQty, 10) || 1);
+  const startInBoxMode =
+    boxAvailable && Boolean(product?.initialAsBox) && initialPcs % pcsPerBox === 0;
+
+  const [useBoxMode, setUseBoxMode] = useState(startInBoxMode);
+  const [qty, setQty] = useState(
+    startInBoxMode ? String(initialPcs / pcsPerBox) : String(initialPcs)
+  );
   const inputRef = useRef();
   const mountedAtRef = useRef(Date.now());
 
@@ -27,6 +46,31 @@ function QuantityModal({ product, onConfirm, onClose }) {
     return () => clearTimeout(timer);
   }, []);
 
+  const parsedInputQty = Math.max(0, parseInt(qty, 10) || 0);
+  const effectiveQtyPcs = useBoxMode ? parsedInputQty * pcsPerBox : parsedInputQty;
+  const pricingPreview = calculateItemPricing(effectiveQtyPcs, product);
+
+  const toggleBoxMode = useCallback(() => {
+    if (!boxAvailable) return;
+    setUseBoxMode((prev) => {
+      const next = !prev;
+      setQty((currStr) => {
+        const curr = Math.max(1, parseInt(currStr, 10) || 1);
+        if (next) {
+          // Toggling ON: if exact multiple of pcs_per_box, divide; otherwise default to 1 dus
+          return curr % pcsPerBox === 0 ? String(curr / pcsPerBox) : '1';
+        }
+        // Toggling OFF: multiply back by pcs_per_box
+        return String(curr * pcsPerBox);
+      });
+      setTimeout(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }, 10);
+      return next;
+    });
+  }, [boxAvailable, pcsPerBox]);
+
   const submit = useCallback(() => {
     const n = parseInt(qty, 10);
     if (!n || n < 1) {
@@ -35,8 +79,9 @@ function QuantityModal({ product, onConfirm, onClose }) {
       inputRef.current?.select();
       return;
     }
-    onConfirm(product, n);
-  }, [qty, product, onConfirm]);
+    const finalPcs = useBoxMode ? n * pcsPerBox : n;
+    onConfirm(product, finalPcs, { enteredAsBox: useBoxMode });
+  }, [qty, useBoxMode, pcsPerBox, product, onConfirm]);
 
   const adjustQty = useCallback((delta) => {
     setQty((prev) => {
@@ -56,6 +101,10 @@ function QuantityModal({ product, onConfirm, onClose }) {
         e.preventDefault();
         e.stopPropagation();
         adjustQty(-1);
+      } else if ((e.key === 'd' || e.key === 'D') && boxAvailable && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleBoxMode();
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
@@ -70,26 +119,97 @@ function QuantityModal({ product, onConfirm, onClose }) {
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [adjustQty, submit, onClose]);
+  }, [adjustQty, submit, onClose, boxAvailable, toggleBoxMode]);
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box max-w-sm" onClick={e => e.stopPropagation()}>
+      <div className="modal-box max-w-md" onClick={e => e.stopPropagation()}>
         <h3 className="text-lg font-bold mb-1">Jumlah Barang</h3>
-        <p className="text-gray-600 text-sm mb-3 truncate">{product.name}</p>
-        <p className="text-sm text-gray-500 mb-2">
-          Harga Satuan: <strong>{formatRupiah(product.selling_price)}</strong>
-        </p>
-        <input
-          ref={inputRef}
-          type="number"
-          min="1"
-          className="input-field text-2xl text-center font-bold mb-2"
-          value={qty}
-          onChange={e => setQty(e.target.value)}
-        />
+        <p className="text-gray-700 font-medium text-sm mb-2 truncate">{product.name}</p>
+
+        {/* Unit & Tier Info Pills */}
+        <div className="flex flex-wrap gap-1.5 mb-3">
+          <span className="text-xs px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 font-semibold">
+            Satuan: {formatRupiah(product.selling_price)}
+          </span>
+          {tiers.map((t) => (
+            <span
+              key={t.min_qty}
+              className="text-xs px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-700 font-semibold"
+            >
+              {t.tier_label || `Pkt ${t.min_qty}`}: {formatRupiah(t.bundle_price)}
+            </span>
+          ))}
+          {boxAvailable && (
+            <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">
+              Dus ({pcsPerBox}): {formatRupiah(boxPrice)}
+            </span>
+          )}
+        </div>
+
+        {/* Optional Harga Per Dus checkbox */}
+        {boxAvailable && (
+          <label className="flex items-center gap-2 p-2.5 mb-3 rounded-xl border border-emerald-200 bg-emerald-50 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              className="w-4 h-4 accent-emerald-600"
+              checked={useBoxMode}
+              onChange={toggleBoxMode}
+            />
+            <span className="text-xs font-semibold text-emerald-900">
+              Harga Per Dus (1 Dus = {pcsPerBox} pcs • {formatRupiah(boxPrice)})
+            </span>
+            <span className="ml-auto text-[10px] font-mono px-1.5 py-0.5 bg-white border border-emerald-300 rounded text-emerald-700">
+              D
+            </span>
+          </label>
+        )}
+
+        <div className="mb-2">
+          <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide block text-center mb-1">
+            {useBoxMode ? `Jumlah Dus (1 Dus = ${pcsPerBox} pcs)` : 'Jumlah Satuan (pcs)'}
+          </label>
+          <input
+            ref={inputRef}
+            type="number"
+            min="1"
+            className="input-field text-2xl text-center font-bold"
+            value={qty}
+            onChange={e => setQty(e.target.value)}
+          />
+        </div>
+
+        {/* Live auto-conversion badge when inputting pcs >= pcs_per_box */}
+        {!useBoxMode && boxAvailable && effectiveQtyPcs >= pcsPerBox && (
+          <div className="mb-2 text-center">
+            <span className="inline-block text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+              Otomatis: {pricingPreview.pricingNote} ({effectiveQtyPcs} pcs)
+            </span>
+          </div>
+        )}
+
+        {/* Live pricing breakdown preview */}
+        {effectiveQtyPcs > 0 && (
+          <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 mb-3 text-xs space-y-1">
+            <div className="flex justify-between items-center">
+              <span className="text-gray-600 font-medium">
+                {pricingPreview.pricingNote}
+                {useBoxMode && <span className="text-gray-400"> ({effectiveQtyPcs} pcs)</span>}
+              </span>
+              <span className="text-base font-bold text-blue-700">
+                {formatRupiah(pricingPreview.finalSubtotal)}
+              </span>
+            </div>
+            {pricingPreview.discountAmount > 0 && (
+              <p className="text-emerald-700 font-semibold">
+                Hemat {formatRupiah(pricingPreview.discountAmount)} (harga normal {formatRupiah(pricingPreview.normalTotal)})
+              </p>
+            )}
+          </div>
+        )}
+
         <p className="text-[11px] text-gray-400 text-center mb-4">
-          Ketik angka atau tekan ↑/→ (+1), ↓/← (-1), Enter (Simpan), Esc (Batal)
+          ↑/→ (+1) · ↓/← (-1){boxAvailable ? ' · D (Mode Dus)' : ''} · Enter (Simpan) · Esc (Batal)
         </p>
         <div className="flex gap-3">
           <button type="button" onClick={onClose} className="btn-secondary flex-1">
@@ -541,7 +661,7 @@ export default function Dashboard() {
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [heldCarts, setHeldCarts] = useState([]);
   const [showHeld, setShowHeld] = useState(false);
-  const [settings, setSettings] = useState(null);
+  const { settings, refreshSettings } = useSettings();
 
   // Modals
   const [qtyModal, setQtyModal] = useState(null);
@@ -556,10 +676,10 @@ export default function Dashboard() {
 
   const anyModalOpen = Boolean(qtyModal || payModal || receiptModal || shiftModal || showHeld);
 
-  // Load settings on mount
+  // Refresh settings on mount
   useEffect(() => {
-    settingsAPI.get().then(setSettings).catch(() => {});
-  }, []);
+    refreshSettings();
+  }, [refreshSettings]);
 
   // Auto-focus scan input
   const focusScan = useCallback(() => {
@@ -594,40 +714,61 @@ export default function Dashboard() {
     }
   }, [highlightedIndex, showSearch, searchResults.length]);
 
-  // Strict overwrite setter: replaces existing item quantity (or adds new item with qty)
-  const setCartItemQuantity = useCallback((product, qty, toastLabel = null) => {
+  // Strict overwrite setter: replaces existing item quantity in base pcs (stores tier/box metadata)
+  const setCartItemQuantity = useCallback((product, qty, options = {}) => {
     const cleanQty = Math.max(1, parseInt(qty, 10) || 1);
+    const toastLabel = options.toastLabel || null;
+    const enteredAsBox = Boolean(options.enteredAsBox);
+
+    const boxValid = hasBoxPricing(product);
+    const pcsPerBox = boxValid ? Math.floor(Number(product.pcs_per_box)) : null;
+    const boxPrice = boxValid ? Number(product.box_price) : null;
+    const priceTiers = Array.isArray(product.price_tiers) ? product.price_tiers : [];
+    const sellingPrice = parseFloat(product.selling_price);
+
+    const pricing = calculateItemPricing(cleanQty, {
+      selling_price: sellingPrice,
+      pcs_per_box: pcsPerBox,
+      box_price: boxPrice,
+      price_tiers: priceTiers,
+    });
+
     setCartItems((prev) => {
       const idx = prev.findIndex((i) => i.product_id === product.id);
+      const nextItem = {
+        product_id: product.id,
+        product_name: product.name,
+        unit_price: sellingPrice,
+        selling_price: sellingPrice,
+        quantity: cleanQty,
+        qr_code: product.qr_code,
+        pcs_per_box: pcsPerBox,
+        box_price: boxPrice,
+        price_tiers: priceTiers,
+        enteredAsBox: boxValid && enteredAsBox && cleanQty % pcsPerBox === 0,
+        subtotal: pricing.finalSubtotal,
+        discount_amount: pricing.discountAmount,
+        pricing_note: pricing.pricingNote,
+        pricing_breakdown: pricing.breakdown,
+      };
       if (idx >= 0) {
         const updated = [...prev];
-        updated[idx] = {
-          ...updated[idx],
-          product_name: product.name,
-          unit_price: parseFloat(product.selling_price),
-          quantity: cleanQty,
-        };
+        updated[idx] = nextItem;
         return updated;
       }
-      return [
-        ...prev,
-        {
-          product_id: product.id,
-          product_name: product.name,
-          unit_price: parseFloat(product.selling_price),
-          quantity: cleanQty,
-          qr_code: product.qr_code,
-        },
-      ];
+      return [...prev, nextItem];
     });
-    toast.success(toastLabel || `${product.name} (${cleanQty}x)`, {
+    const label =
+      toastLabel ||
+      `${product.name} (${pricing.pricingNote || `${cleanQty}x`})`;
+    toast.success(label, {
       duration: 1500,
       position: 'bottom-right',
     });
     focusScan();
   }, [focusScan]);
 
-  // 1st scan adds quantity = 1; 2nd+ scan opens QuantityModal pre-filled with existing quantity
+  // 1st scan adds quantity = 1; 2nd+ scan opens QuantityModal pre-filled with existing quantity (and box mode if entered as box)
   const processQrCode = async (code) => {
     if (payModal || receiptModal || shiftModal || showHeld || qtyModal) {
       return;
@@ -637,9 +778,17 @@ export default function Dashboard() {
       const existing = cartItems.find(i => i.product_id === product.id);
 
       if (existing) {
-        setQtyModal({ ...product, initialQty: existing.quantity });
+        const boxValid = hasBoxPricing(product);
+        const pcsPerBox = boxValid ? Number(product.pcs_per_box) : 0;
+        const shouldOpenAsBox =
+          boxValid && Boolean(existing.enteredAsBox) && existing.quantity % pcsPerBox === 0;
+        setQtyModal({
+          ...product,
+          initialQty: existing.quantity,
+          initialAsBox: shouldOpenAsBox,
+        });
       } else {
-        setCartItemQuantity(product, 1, `${product.name} +1`);
+        setCartItemQuantity(product, 1, { toastLabel: `${product.name} +1` });
       }
     } catch (err) {
       toast.error(`Produk tidak ditemukan: ${code}`);
@@ -709,7 +858,15 @@ export default function Dashboard() {
     setSearchTerm('');
     setSearchResults([]);
     setShowSearch(false);
-    setQtyModal({ ...product, initialQty: existing ? existing.quantity : 1 });
+    const boxValid = hasBoxPricing(product);
+    const pcsPerBox = boxValid ? Number(product.pcs_per_box) : 0;
+    const shouldOpenAsBox =
+      Boolean(existing) && boxValid && Boolean(existing.enteredAsBox) && existing.quantity % pcsPerBox === 0;
+    setQtyModal({
+      ...product,
+      initialQty: existing ? existing.quantity : 1,
+      initialAsBox: shouldOpenAsBox,
+    });
   }, [cartItems]);
 
   // Search input keyboard navigation (4-way arrow grid + Enter + Esc)
@@ -770,11 +927,23 @@ export default function Dashboard() {
   const updateQty = (idx, delta) => {
     setCartItems(prev => {
       const updated = [...prev];
-      const newQty = updated[idx].quantity + delta;
+      const item = updated[idx];
+      const newQty = item.quantity + delta;
       if (newQty <= 0) {
         updated.splice(idx, 1);
       } else {
-        updated[idx] = { ...updated[idx], quantity: newQty };
+        const pricing = calculateItemPricing(newQty, item);
+        const boxValid = hasBoxPricing(item);
+        const pcsPerBox = boxValid ? Number(item.pcs_per_box) : 0;
+        updated[idx] = {
+          ...item,
+          quantity: newQty,
+          enteredAsBox: boxValid && Boolean(item.enteredAsBox) && newQty % pcsPerBox === 0,
+          subtotal: pricing.finalSubtotal,
+          discount_amount: pricing.discountAmount,
+          pricing_note: pricing.pricingNote,
+          pricing_breakdown: pricing.breakdown,
+        };
       }
       return updated;
     });
@@ -795,7 +964,14 @@ export default function Dashboard() {
     focusScan();
   }, [focusScan]);
 
-  const total = cartItems.reduce((s, i) => s + i.unit_price * i.quantity, 0);
+  const total = cartItems.reduce((s, i) => {
+    const p = calculateItemPricing(i.quantity, i);
+    return s + p.finalSubtotal;
+  }, 0);
+  const totalSavings = cartItems.reduce((s, i) => {
+    const p = calculateItemPricing(i.quantity, i);
+    return s + p.discountAmount;
+  }, 0);
 
   // Hold cart
   const holdCart = useCallback(() => {
@@ -883,11 +1059,11 @@ export default function Dashboard() {
     }
   };
 
-  // Silent direct thermal printing (strictly excludes virtual PDF printers)
+  // Direct RAW ESC/POS thermal printing (bypasses Chromium HTML & 48x3276mm driver scaling)
   const handlePrint = useCallback(async (tx) => {
     if (!tx) return;
-    const html = generateReceiptHtml({
-      storeName: settings?.store_name || 'Toko',
+    const receiptData = {
+      storeName: settings?.store_name || '',
       invoice: tx.invoice_number,
       cashierName: user?.name || '',
       items: tx.items || [],
@@ -896,18 +1072,39 @@ export default function Dashboard() {
       cashReceived: tx.cash_received,
       changeAmount: tx.change_amount,
       createdAt: tx.created_at,
-    });
+    };
+
+    if (window.electronAPI?.printReceiptRaw) {
+      try {
+        const res = await window.electronAPI.printReceiptRaw({
+          receipt: receiptData,
+        });
+        if (res?.success) {
+          toast.success(`Struk dikirim ke ${res.printerName || 'printer'}`);
+        } else {
+          toast.error(`Gagal mencetak struk: ${res?.failureReason || 'Alasan tidak diketahui'}`);
+        }
+      } catch (err) {
+        toast.error(`Gagal mencetak struk: ${err?.message || 'Kesalahan komunikasi printer'}`);
+      }
+      return;
+    }
+
+    const html = generateReceiptHtml(receiptData);
 
     if (window.electronAPI?.printReceiptSilent) {
       try {
-        const res = await window.electronAPI.printReceiptSilent({ html });
-        if (res?.printed) {
-          toast.success(`Struk dikirim ke ${res.deviceName || 'printer'}`);
+        const res = await window.electronAPI.printReceiptSilent({
+          html,
+          deviceName: getSavedPrinterName() || undefined,
+        });
+        if (res?.success) {
+          toast.success(`Struk dikirim ke ${res.printerName || 'printer'}`);
         } else {
-          toast('Printer thermal tidak terdeteksi', { icon: '🖨️' });
+          toast.error(`Gagal mencetak struk: ${res?.failureReason || 'Alasan tidak diketahui'}`);
         }
-      } catch {
-        toast('Printer thermal tidak terdeteksi', { icon: '🖨️' });
+      } catch (err) {
+        toast.error(`Gagal mencetak struk: ${err?.message || 'Kesalahan komunikasi printer'}`);
       }
     } else if (window.electronAPI?.printReceipt) {
       window.electronAPI.printReceipt(html);
@@ -1019,6 +1216,7 @@ export default function Dashboard() {
                       <p className="font-medium text-sm truncate">{p.name}</p>
                       <p className={`text-[11px] font-mono truncate ${isSelected ? 'text-blue-100' : 'text-gray-400'}`}>
                         Stok: {p.stock}
+                        {hasBoxPricing(p) ? ` · Dus(${p.pcs_per_box}): ${formatRupiah(p.box_price)}` : ''}
                       </p>
                     </div>
                     <span className={`font-semibold text-sm shrink-0 ${isSelected ? 'text-white' : 'text-blue-600'}`}>
@@ -1055,29 +1253,44 @@ export default function Dashboard() {
             </div>
           ) : (
             <div className="flex-1 overflow-y-auto space-y-2">
-              {cartItems.map((item, idx) => (
-                <div key={item.product_id || idx} className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl hover:bg-gray-100">
-                  <div className="flex-1 min-w-0">
-                    <p className="font-semibold text-sm truncate">{item.product_name}</p>
-                    <p className="text-xs text-gray-500">{formatRupiah(item.unit_price)} × {item.quantity}</p>
+              {cartItems.map((item, idx) => {
+                const linePricing = calculateItemPricing(item.quantity, item);
+                const hasSavings = linePricing.discountAmount > 0;
+                return (
+                  <div key={item.product_id || idx} className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl hover:bg-gray-100">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-semibold text-sm truncate">{item.product_name}</p>
+                      <p className="text-xs text-gray-500">
+                        {formatRupiah(item.unit_price)} × {item.quantity} pcs
+                      </p>
+                      {(hasSavings || linePricing.boxCount > 0 || (Array.isArray(item.price_tiers) && item.price_tiers.length > 0 && linePricing.breakdown.some(b => !b.isUnit))) && (
+                        <p className="text-[11px] text-emerald-700 font-semibold truncate">
+                          {linePricing.pricingNote}
+                          {hasSavings ? ` (Hemat ${formatRupiah(linePricing.discountAmount)})` : ''}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => updateQty(idx, -1)} className="w-7 h-7 rounded-full bg-white border border-gray-300 flex items-center justify-center hover:bg-red-50 hover:border-red-300">
+                        <Minus size={14} />
+                      </button>
+                      <span className="w-8 text-center font-bold text-sm">{item.quantity}</span>
+                      <button onClick={() => updateQty(idx, 1)} className="w-7 h-7 rounded-full bg-white border border-gray-300 flex items-center justify-center hover:bg-green-50 hover:border-green-300">
+                        <Plus size={14} />
+                      </button>
+                    </div>
+                    <div className="text-right min-w-20">
+                      <p className="font-bold text-sm text-blue-700">{formatRupiah(linePricing.finalSubtotal)}</p>
+                      {hasSavings && (
+                        <p className="text-[10px] text-gray-400 line-through">{formatRupiah(linePricing.normalTotal)}</p>
+                      )}
+                      <button onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => updateQty(idx, -1)} className="w-7 h-7 rounded-full bg-white border border-gray-300 flex items-center justify-center hover:bg-red-50 hover:border-red-300">
-                      <Minus size={14} />
-                    </button>
-                    <span className="w-8 text-center font-bold text-sm">{item.quantity}</span>
-                    <button onClick={() => updateQty(idx, 1)} className="w-7 h-7 rounded-full bg-white border border-gray-300 flex items-center justify-center hover:bg-green-50 hover:border-green-300">
-                      <Plus size={14} />
-                    </button>
-                  </div>
-                  <div className="text-right min-w-20">
-                    <p className="font-bold text-sm text-blue-700">{formatRupiah(item.unit_price * item.quantity)}</p>
-                    <button onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1104,6 +1317,11 @@ export default function Dashboard() {
           <div className="bg-blue-700 rounded-xl p-4 text-white">
             <p className="text-sm opacity-80">Total Pembayaran</p>
             <p className="text-3xl font-bold">{formatRupiah(total)}</p>
+            {totalSavings > 0 && (
+              <p className="text-xs text-emerald-200 font-semibold mt-1">
+                Hemat total: {formatRupiah(totalSavings)}
+              </p>
+            )}
           </div>
 
           <button
@@ -1129,7 +1347,7 @@ export default function Dashboard() {
       {qtyModal && (
         <QuantityModal
           product={qtyModal}
-          onConfirm={(p, qty) => { setCartItemQuantity(p, qty); setQtyModal(null); }}
+          onConfirm={(p, qty, opts) => { setCartItemQuantity(p, qty, opts); setQtyModal(null); }}
           onClose={() => { setQtyModal(null); focusScan(); }}
         />
       )}

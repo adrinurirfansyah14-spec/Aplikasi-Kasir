@@ -32,7 +32,20 @@ CREATE TABLE IF NOT EXISTS `products` (
   `name` VARCHAR(200) NOT NULL,
   `selling_price` DECIMAL(15,2) NOT NULL DEFAULT 0,
   `stock` INT NOT NULL DEFAULT 0,
+  `pcs_per_box` INT NULL DEFAULT NULL,
+  `box_price` DECIMAL(12,2) NULL DEFAULT NULL,
   `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Product Price Tiers (optional package/kelipatan pricing)
+CREATE TABLE IF NOT EXISTS `product_price_tiers` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `product_id` INT NOT NULL,
+  `tier_label` VARCHAR(100) NOT NULL,
+  `min_qty` INT NOT NULL,
+  `bundle_price` DECIMAL(12,2) NOT NULL,
+  UNIQUE KEY `uq_product_min_qty` (`product_id`, `min_qty`),
+  FOREIGN KEY (`product_id`) REFERENCES `products`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Transactions
@@ -61,6 +74,9 @@ CREATE TABLE IF NOT EXISTS `transaction_items` (
   `quantity` INT NOT NULL DEFAULT 1,
   `unit_price` DECIMAL(15,2) NOT NULL DEFAULT 0,
   `subtotal` DECIMAL(15,2) NOT NULL DEFAULT 0,
+  `discount_amount` DECIMAL(12,2) NOT NULL DEFAULT 0,
+  `pricing_note` VARCHAR(255) NULL DEFAULT NULL,
+  `pricing_breakdown` JSON NULL DEFAULT NULL,
   FOREIGN KEY (`transaction_id`) REFERENCES `transactions`(`id`),
   FOREIGN KEY (`product_id`) REFERENCES `products`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -82,7 +82,18 @@ async function initializeDatabase() {
         \`name\` VARCHAR(200) NOT NULL,
         \`selling_price\` DECIMAL(15,2) NOT NULL DEFAULT 0,
         \`stock\` INT NOT NULL DEFAULT 0,
+        \`pcs_per_box\` INT NULL DEFAULT NULL,
+        \`box_price\` DECIMAL(12,2) NULL DEFAULT NULL,
         \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS \`product_price_tiers\` (
+        \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+        \`product_id\` INT NOT NULL,
+        \`tier_label\` VARCHAR(100) NOT NULL,
+        \`min_qty\` INT NOT NULL,
+        \`bundle_price\` DECIMAL(12,2) NOT NULL,
+        UNIQUE KEY \`uq_product_min_qty\` (\`product_id\`, \`min_qty\`),
+        FOREIGN KEY (\`product_id\`) REFERENCES \`products\`(\`id\`) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS \`transactions\` (
         \`id\` INT AUTO_INCREMENT PRIMARY KEY,
@@ -107,6 +118,9 @@ async function initializeDatabase() {
         \`quantity\` INT NOT NULL DEFAULT 1,
         \`unit_price\` DECIMAL(15,2) NOT NULL DEFAULT 0,
         \`subtotal\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+        \`discount_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0,
+        \`pricing_note\` VARCHAR(255) NULL DEFAULT NULL,
+        \`pricing_breakdown\` JSON NULL DEFAULT NULL,
         FOREIGN KEY (\`transaction_id\`) REFERENCES \`transactions\`(\`id\`),
         FOREIGN KEY (\`product_id\`) REFERENCES \`products\`(\`id\`) ON DELETE SET NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -136,6 +150,24 @@ async function initializeDatabase() {
     for (const stmt of createStatements) {
       try { await conn.query(stmt); } catch (e) { console.warn('Table warn:', e.message); }
     }
+
+    // Safe conditional ALTER TABLE migrations for existing databases (never drop/wipe data)
+    async function ensureColumn(tableName, columnName, columnDefSql) {
+      const [cols] = await conn.query(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+        [dbConfig.database, tableName, columnName]
+      );
+      if (cols.length === 0) {
+        await conn.query(`ALTER TABLE \`${tableName}\` ADD COLUMN \`${columnName}\` ${columnDefSql}`);
+        console.log(`✅ Added column ${tableName}.${columnName}`);
+      }
+    }
+
+    await ensureColumn('products', 'pcs_per_box', 'INT NULL DEFAULT NULL');
+    await ensureColumn('products', 'box_price', 'DECIMAL(12,2) NULL DEFAULT NULL');
+    await ensureColumn('transaction_items', 'discount_amount', 'DECIMAL(12,2) NOT NULL DEFAULT 0');
+    await ensureColumn('transaction_items', 'pricing_note', 'VARCHAR(255) NULL DEFAULT NULL');
+    await ensureColumn('transaction_items', 'pricing_breakdown', 'JSON NULL DEFAULT NULL');
 
     // Seed default store settings
     try {

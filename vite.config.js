@@ -7,6 +7,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    commonjsOptions: {
+      include: [/node_modules/, /server[\\/]+pricing\.js/],
+    },
   },
   server: {
     port: 5173,

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useScanner } from '../contexts/ScannerContext';
+import { useSettings } from '../contexts/SettingsContext';
 import ScannerPairingModal from './ScannerPairingModal';
 import {
   ShoppingCart, Package, FileText, BarChart2, Settings,
@@ -21,6 +22,7 @@ const navItems = [
 export default function Layout({ children }) {
   const { user, logout } = useAuth();
   const { scannerConnected, scannerCount } = useScanner();
+  const { settings } = useSettings();
   const [pairingOpen, setPairingOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -43,7 +45,9 @@ export default function Layout({ children }) {
           <div className="flex items-center gap-2">
             <Store size={22} />
             <div>
-              <p className="font-bold text-sm leading-tight">Aplikasi Kasir</p>
+              <p className="font-bold text-sm leading-tight truncate max-w-[140px]">
+                {settings?.store_name || 'Aplikasi Kasir'}
+              </p>
               <p className="text-blue-300 text-xs">POS System</p>
             </div>
           </div>

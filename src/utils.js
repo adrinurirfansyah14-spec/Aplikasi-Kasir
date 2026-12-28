@@ -1,3 +1,7 @@
+import { calculateItemPricing, hasBoxPricing, getOrderedTiers } from '../server/pricing.js';
+
+export { calculateItemPricing, hasBoxPricing, getOrderedTiers };
+
 // Format currency to Rupiah
 export function formatRupiah(amount) {
   if (amount == null || isNaN(amount)) return 'Rp 0';
@@ -92,15 +96,65 @@ export function parseScannedPayload(raw) {
   return { code: text, name: '', selling_price: '', stock: '' };
 }
 
-// Generate receipt HTML for thermal printing
+const PRINTER_STORAGE_KEY = 'pos_selected_printer';
+
+const VIRTUAL_PRINTER_PATTERNS = [
+  'microsoft print to pdf',
+  'microsoft xps document writer',
+  'onenote',
+  'fax',
+  'adobe pdf',
+  'foxit',
+  'cutepdf',
+  'pdf24',
+  'nitro pdf',
+];
+
+export function isVirtualPrinter(name = '') {
+  const lower = String(name).toLowerCase();
+  return VIRTUAL_PRINTER_PATTERNS.some((pattern) => lower.includes(pattern));
+}
+
+export function getSavedPrinterName() {
+  try {
+    return localStorage.getItem(PRINTER_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedPrinterName(name) {
+  try {
+    if (name) {
+      localStorage.setItem(PRINTER_STORAGE_KEY, name);
+    } else {
+      localStorage.removeItem(PRINTER_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+// Generate 58mm thermal receipt HTML (pure monochrome black on white)
 export function generateReceiptHtml({ storeName, invoice, cashierName, items, paymentMethod, totalAmount, cashReceived, changeAmount, createdAt }) {
-  const rows = items.map(i => `
-    <tr>
-      <td style="padding:2px 0;font-size:11px;">${i.product_name}</td>
-      <td style="padding:2px 0;font-size:11px;text-align:right;">${i.quantity}x</td>
-      <td style="padding:2px 0;font-size:11px;text-align:right;">${formatRupiah(i.unit_price)}</td>
-      <td style="padding:2px 0;font-size:11px;text-align:right;">${formatRupiah(i.subtotal)}</td>
-    </tr>
+  const safeItems = Array.isArray(items) ? items : [];
+  const rows = safeItems.map(i => `
+    <div class="item">
+      <div class="item-name">${escapeHtml(i.product_name)}</div>
+      <table>
+        <tr>
+          <td class="left">${escapeHtml(i.quantity)} x ${escapeHtml(formatRupiah(i.unit_price))}</td>
+          <td class="right">${escapeHtml(formatRupiah(i.subtotal))}</td>
+        </tr>
+      </table>
+    </div>
   `).join('');
 
   return `<!DOCTYPE html>
@@ -108,48 +162,135 @@ export function generateReceiptHtml({ storeName, invoice, cashierName, items, pa
 <head>
 <meta charset="UTF-8">
 <style>
-  * { margin:0; padding:0; box-sizing:border-box; }
-  body { font-family:'Courier New',monospace; width:72mm; padding:4mm; font-size:12px; }
-  .center { text-align:center; }
-  .bold { font-weight:bold; }
-  .divider { border-top:1px dashed #000; margin:4px 0; }
-  table { width:100%; border-collapse:collapse; }
-  .total-row td { font-weight:bold; padding-top:4px; }
+  @page { size: 58mm auto; margin: 0; }
+  *, *::before, *::after {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    color: #000000 !important;
+    border-color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  html, body {
+    width: 48mm;
+    max-width: 48mm;
+    margin: 0;
+    padding: 1mm 1mm 4mm 1mm;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: 'Courier New', monospace;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.3;
+    overflow-wrap: break-word;
+    word-break: break-word;
+  }
+  .store-name {
+    text-align: center;
+    font-size: 14px;
+    font-weight: 700;
+    margin-bottom: 2px;
+  }
+  .subtitle {
+    text-align: center;
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .divider {
+    border-top: 1px dashed #000000;
+    margin: 4px 0;
+  }
+  .meta-line {
+    font-size: 10px;
+    font-weight: 700;
+    margin: 1px 0;
+  }
+  .item {
+    margin: 3px 0;
+  }
+  .item-name {
+    font-size: 11px;
+    font-weight: 700;
+    word-break: break-word;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  td {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 0;
+    vertical-align: top;
+  }
+  td.left {
+    text-align: left;
+  }
+  td.right {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .total-row td {
+    font-size: 12px;
+    font-weight: 700;
+    padding-top: 2px;
+  }
+  .footer {
+    text-align: center;
+    font-size: 10px;
+    font-weight: 700;
+    margin-top: 4px;
+  }
 </style>
 </head>
 <body>
-  <div class="center bold" style="font-size:14px;">${storeName || 'TOKO'}</div>
-  <div class="center" style="font-size:10px;">Struk Pembayaran</div>
+  <div class="store-name">${escapeHtml(storeName || 'TOKO')}</div>
+  <div class="subtitle">Struk Pembayaran</div>
   <div class="divider"></div>
-  <div style="font-size:10px;">No: ${invoice}</div>
-  <div style="font-size:10px;">Kasir: ${cashierName}</div>
-  <div style="font-size:10px;">Waktu: ${formatDateTime(createdAt)}</div>
-  <div style="font-size:10px;">Bayar: ${paymentMethod === 'qris' ? 'QRIS' : 'Tunai'}</div>
+  <div class="meta-line">No: ${escapeHtml(invoice || '-')}</div>
+  <div class="meta-line">Kasir: ${escapeHtml(cashierName || '-')}</div>
+  <div class="meta-line">Waktu: ${escapeHtml(formatDateTime(createdAt))}</div>
+  <div class="meta-line">Bayar: ${paymentMethod === 'qris' ? 'QRIS' : 'Tunai'}</div>
   <div class="divider"></div>
-  <table>
-    <thead>
-      <tr>
-        <th style="text-align:left;font-size:10px;">Item</th>
-        <th style="text-align:right;font-size:10px;">Qty</th>
-        <th style="text-align:right;font-size:10px;">Harga</th>
-        <th style="text-align:right;font-size:10px;">Sub</th>
-      </tr>
-    </thead>
-    <tbody>${rows}</tbody>
-  </table>
+  ${rows}
   <div class="divider"></div>
   <table>
     <tr class="total-row">
-      <td>TOTAL</td>
-      <td style="text-align:right;">${formatRupiah(totalAmount)}</td>
+      <td class="left">TOTAL</td>
+      <td class="right">${escapeHtml(formatRupiah(totalAmount))}</td>
     </tr>
     ${paymentMethod === 'tunai' ? `
-    <tr><td style="font-size:11px;">Bayar</td><td style="text-align:right;font-size:11px;">${formatRupiah(cashReceived)}</td></tr>
-    <tr><td style="font-size:11px;">Kembalian</td><td style="text-align:right;font-size:11px;">${formatRupiah(changeAmount)}</td></tr>
+    <tr>
+      <td class="left">Bayar</td>
+      <td class="right">${escapeHtml(formatRupiah(cashReceived))}</td>
+    </tr>
+    <tr>
+      <td class="left">Kembalian</td>
+      <td class="right">${escapeHtml(formatRupiah(changeAmount))}</td>
+    </tr>
     ` : ''}
   </table>
   <div class="divider"></div>
-  <div class="center" style="font-size:10px;margin-top:4px;">Terima kasih atas kunjungan Anda!</div>
+  <div class="footer">Terima kasih atas kunjungan Anda!</div>
 </body>
 </html>`;
+}
+
+export function generateTestReceiptHtml(storeName) {
+  return generateReceiptHtml({
+    storeName: storeName || 'TOKO',
+    invoice: 'TES-CETAK-001',
+    cashierName: 'Pengaturan',
+    items: [
+      { product_name: 'Tes Printer Thermal 58mm', quantity: 1, unit_price: 1000, subtotal: 1000 },
+      { product_name: 'RONGTA RPP02 Series', quantity: 1, unit_price: 0, subtotal: 0 },
+    ],
+    paymentMethod: 'tunai',
+    totalAmount: 1000,
+    cashReceived: 1000,
+    changeAmount: 0,
+    createdAt: new Date().toISOString(),
+  });
 }

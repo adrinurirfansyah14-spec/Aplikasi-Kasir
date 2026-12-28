@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ScannerProvider } from './contexts/ScannerContext';
+import { SettingsProvider } from './contexts/SettingsContext';
 import Login from './pages/Login';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
@@ -58,22 +59,24 @@ function AppRoutes() {
 
   return (
     <ScannerProvider>
-      <Layout>
-        <Routes>
-          <Route path="/" element={<Navigate to="/kasir" replace />} />
-          <Route path="/kasir" element={<Dashboard />} />
-          <Route path="/transaksi" element={<Transactions />} />
-          {user.role === 'admin' && (
-            <>
-              <Route path="/produk" element={<Products />} />
-              <Route path="/laporan" element={<Reports />} />
-              <Route path="/pengaturan" element={<Settings />} />
-              <Route path="/pengguna" element={<Users />} />
-            </>
-          )}
-          <Route path="*" element={<Navigate to="/kasir" replace />} />
-        </Routes>
-      </Layout>
+      <SettingsProvider>
+        <Layout>
+          <Routes>
+            <Route path="/" element={<Navigate to="/kasir" replace />} />
+            <Route path="/kasir" element={<Dashboard />} />
+            <Route path="/transaksi" element={<Transactions />} />
+            {user.role === 'admin' && (
+              <>
+                <Route path="/produk" element={<Products />} />
+                <Route path="/laporan" element={<Reports />} />
+                <Route path="/pengaturan" element={<Settings />} />
+                <Route path="/pengguna" element={<Users />} />
+              </>
+            )}
+            <Route path="*" element={<Navigate to="/kasir" replace />} />
+          </Routes>
+        </Layout>
+      </SettingsProvider>
     </ScannerProvider>
   );
 }
